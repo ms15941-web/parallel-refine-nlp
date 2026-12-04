@@ -22,6 +22,8 @@ p.add_argument("--causal", action="store_true")
 p.add_argument("--no_draft", action="store_true")
 p.add_argument("--ctc", action="store_true")
 p.add_argument("--upsample", type=int, default=1)
+p.add_argument("--max_rounds", type=int, default=32,
+               help="size of learnable round-index embedding (must cover train and eval K)")
 p.add_argument("--steps", type=int, default=30000)
 p.add_argument("--max_tokens", type=int, default=8192)
 p.add_argument("--lr", type=float, default=5e-4)
@@ -38,6 +40,8 @@ amp = dict(device_type="cuda", dtype=torch.bfloat16) if dev == "cuda" else dict(
 out_dir = os.path.join(ROOT, "ckpt", args.name)
 os.makedirs(out_dir, exist_ok=True)
 Ks = [int(k) for k in args.Ks.split(",")]
+if max(Ks) > args.max_rounds:
+    raise SystemExit(f"--Ks max {max(Ks)} exceeds --max_rounds {args.max_rounds}")
 
 
 def load(name):
@@ -55,7 +59,7 @@ D = torch.load(os.path.join(ROOT, "data", args.drafts))
 V = sp().get_piece_size()
 cfg = dict(V=V, d_draft=drafters[0].d, d=args.d, h=args.heads, ff=args.ff, layers=args.layers,
            src_layers=args.src_layers, drop=args.drop, causal=args.causal, no_draft=args.no_draft,
-           ctc=args.ctc, upsample=args.upsample)
+           ctc=args.ctc, upsample=args.upsample, max_rounds=args.max_rounds)
 model = Refiner(**cfg).to(dev)
 print(f"refiner params {sum(p.numel() for p in model.parameters())/1e6:.2f}M", flush=True)
 opt = torch.optim.Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98), weight_decay=1e-4)

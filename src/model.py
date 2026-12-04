@@ -189,29 +189,34 @@ class Refiner(nn.Module):
     """Continuous latent refinement of a complete draft.
 
     z0 = proj(drafter final-layer decoder states that emitted each draft token) + pos;
-    blank vector beyond the draft's EOS (canvas slack). Each round:
-        z <- Blocks(Inject([z ; z0]))     (Blocks shared across rounds, bidirectional self-attn,
-                                           cross-attn to the source)
+    blank vector beyond the draft's EOS (canvas slack). Each round t = 0..K-1:
+        z <- Blocks(Inject([z ; z0]) + round_emb[t])
+        (Blocks shared across rounds, bidirectional self-attn, cross-attn to the source)
     Only the final round is decoded, position-wise, by a parallel head.
     """
 
     def __init__(self, V, d_draft, d=512, h=4, ff=1024, layers=2, src_layers=2, drop=0.1,
-                 n_folds=2, causal=False, no_draft=False, ctc=False, upsample=1):
+                 n_folds=2, causal=False, no_draft=False, ctc=False, upsample=1, max_rounds=32):
         super().__init__()
         self.d, self.causal, self.no_draft = d, causal, no_draft
         self.ctc, self.r = ctc, upsample
+        self.max_rounds = max_rounds
         self.copy_emb = nn.Parameter(torch.randn(upsample, d) * 0.02)
         self.proj = nn.ModuleList([nn.Linear(d_draft, d) for _ in range(n_folds)])
         self.src_proj = nn.ModuleList([nn.Linear(d_draft, d) for _ in range(n_folds)])
         self.src_blocks = nn.ModuleList([Block(d, h, ff, drop, False) for _ in range(src_layers)])
         self.src_ln = nn.LayerNorm(d)
         self.blank = nn.Parameter(torch.randn(d) * 0.02)
+        self.round_emb = nn.Embedding(max_rounds, d)
+        nn.init.normal_(self.round_emb.weight, std=0.02)
         self.inject = nn.Linear(2 * d, d)
         self.blocks = nn.ModuleList([Block(d, h, ff, drop, True) for _ in range(layers)])
         self.ln_out = nn.LayerNorm(d)
         self.out = nn.Linear(d, V)
 
     def forward(self, mem, mmask, dstate, dmask, cmask, K, fold, return_all=False):
+        if K < 1 or K > self.max_rounds:
+            raise ValueError(f"K={K} out of range [1, {self.max_rounds}]")
         mm = mmask[:, None, None, :]
         src = self.src_proj[fold](mem)
         for b in self.src_blocks:
@@ -231,8 +236,10 @@ class Refiner(nn.Module):
         if self.causal:
             smask = smask & torch.ones(C, C, dtype=torch.bool, device=z0.device).tril()[None, None]
         z, states = z0, []
-        for _ in range(K):
-            z = self.inject(torch.cat([z, z0], -1))
+        round_ids = torch.arange(K, device=z0.device)
+        for t in range(K):
+            # Explicit round index so shared blocks can condition on refine depth.
+            z = self.inject(torch.cat([z, z0], -1)) + self.round_emb(round_ids[t]).to(dtype=z0.dtype)
             for b in self.blocks:
                 z = b(z, self_mask=smask, mem=src, mem_mask=mm)
             states.append(z)

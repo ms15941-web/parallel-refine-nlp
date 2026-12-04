@@ -9,7 +9,7 @@ A controlled study of whether computation is better spent on **revising a comple
 
 1. A small causal **drafter** (enc-dec Transformer) greedily decodes a full target sentence.
 2. The **refiner** reads the frozen drafter's final-layer decoder states: for each draft token, the state that emitted it. These go through a per-drafter linear projection, giving `z0`.
-3. A stack of Transformer blocks with **weights shared across K rounds** updates the latents. Self-attention over the canvas is bidirectional, cross-attention reads the source, and `z0` is re-injected every round. No tokens are fed back between rounds.
+3. A stack of Transformer blocks with **weights shared across K rounds** updates the latents. Self-attention over the canvas is bidirectional, cross-attention reads the source, and `z0` is re-injected every round together with a **learnable round-index embedding** (`round_emb[t]` for round `t = 0..K-1`). No tokens are fed back between rounds.
 4. A parallel output head decodes once after the final round.
    - v1: left-aligned canvas + position-wise CE.
    - v2: 2× upsampled canvas + **CTC**, so insertions and deletions stay local.
@@ -50,6 +50,7 @@ src/
   train_refiner.py  train refiner variants (--causal, --no_draft, --layers, --Ks, --ctc --upsample)
   evaluate.py       BLEU/chrF, paired bootstrap, copy/repair/damage, edit mix, latency (bs 1/64), FLOPs
   tune_blank.py     CTC blank-logit penalty tuned on valid, applied to test
+  sanity_copy_draft.py  train refiner to copy the draft (pathway diagnostic)
 slurm/              Slurm job scripts (smoke test, pilot v1, pilot v2)
 results/            JSON summaries of v1 / v2 / blank tuning
 docs/               original proposal + literature/feasibility review (zh)
